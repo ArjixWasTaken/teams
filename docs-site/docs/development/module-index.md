@@ -88,6 +88,7 @@ Supporting infrastructure, utilities, and cross-cutting concerns.
 | **Security** | `app/security/` | IPC allowlist and sender pinning, webview guard, session permission policy ([ADR-035](adr/035-renderer-trust-boundary.md)) | [Security Architecture](security-architecture.md) |
 | **Control** | `app/control/` | Transport-neutral named Teams actions and observed state for optional adapters ([ADR-033](adr/033-dbus-control-api.md)) | [README](https://github.com/IsmaelMartinez/teams-for-linux/blob/main/app/control/README.md) |
 | **D-Bus** | `app/dbus/` | Opt-in Linux session-bus adapter for the control service | [README](https://github.com/IsmaelMartinez/teams-for-linux/blob/main/app/dbus/README.md), [D-Bus control guide](dbus-control.md) |
+| **MCP** | `app/mcp/` | Opt-in Model Context Protocol server (Streamable HTTP on `127.0.0.1`) offering the control service's commands and the Graph API as tools | [README](https://github.com/IsmaelMartinez/teams-for-linux/blob/main/app/mcp/README.md), [User Guide](../mcp-server.md) |
 | **Certificate** | `app/certificate/` | Custom certificate handling | [User Guide](../certificate.md) |
 
 ## UI Components

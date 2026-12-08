@@ -40,6 +40,7 @@ const { PIP_FRAME_NAME } = require("./mainAppWindow/documentPictureInPicture");
 const { PROTOCOL_SCHEMES } = require("./mainAppWindow/protocolLink");
 const TeamsControlService = require("./control/teamsControlService");
 const TeamsStateService = require("./control/teamsStateService");
+const McpServer = require("./mcp/server");
 const IdleMonitor = require("./idle/monitor");
 const AutoUpdater = require("./autoUpdater");
 const WebAuthn = require("./webauthn");
@@ -211,6 +212,7 @@ const isTrustedPage = createTrustedPageCheck(() => [config.url, ...getProfileUrl
 // after `mainAppWindow.onAppReady` resolves.
 let profileViewManager = null;
 let dbusControlService = null;
+let mcpServer = null;
 
 // ADR-020 Phase 2 unread aggregation; null with the flag off, where the
 // tray/badge handlers keep their single-sender behaviour.
@@ -277,6 +279,7 @@ if (gotTheLock) {
     } catch (error) {
       console.warn("[DBUS_CONTROL] Failed to stop service", { message: error.message });
     }
+    mcpServer?.stop();
     if (mqttClient) {
       await mqttClient.disconnect();
     }
@@ -712,6 +715,30 @@ function initializeAutoUpdater() {
   }
 }
 
+// The MCP server shares the state and control services with D-Bus, and
+// creates them itself when D-Bus control is off or unavailable (non-Linux).
+async function initializeMcpServer() {
+  if (config.mcp?.enabled !== true) return;
+  if (!teamsStateService) {
+    teamsStateService = new TeamsStateService(config, {
+      getActiveWebContents: getControlWebContents,
+    });
+    teamsStateService.initialize();
+  }
+  teamsControlService ??= new TeamsControlService({
+    getShortcutWebContents: getControlWebContents,
+    performIncomingCallAction: (action) => mainAppWindow.performIncomingCallAction(action),
+    stateService: teamsStateService,
+  });
+  mcpServer = new McpServer({
+    getControl: () => teamsControlService,
+    getGraphApiClient: () => graphApiClient,
+    config,
+    version: app.getVersion(),
+  });
+  if (!(await mcpServer.start())) mcpServer = null;
+}
+
 function initializeDbusControl() {
   if (process.platform !== "linux" || config.dbusControl?.enabled !== true) return;
   teamsStateService = new TeamsStateService(config, {
@@ -751,6 +778,7 @@ async function handleAppReady() {
     }
 
     initializeDbusControl();
+    await initializeMcpServer();
     loadMenuToggleSettings();
 
     const customBackground = new CustomBackground(app, config);

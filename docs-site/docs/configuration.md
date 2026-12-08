@@ -29,6 +29,7 @@ For a complete, always-up-to-date list of every option generated directly from t
   - [URL & Protocol Handling](#url--protocol-handling)
   - [Keyboard Shortcuts](#keyboard-shortcuts)
   - [D-Bus Integration](#d-bus-integration)
+  - [MCP Server](#mcp-server)
   - [MQTT Integration](#mqtt-integration)
   - [Microsoft Graph API](#microsoft-graph-api)
   - [Quick Chat](#quick-chat)
@@ -884,6 +885,17 @@ The optional Linux session-bus interface exposes Teams controls and observed pre
 | `dbusControl.callParticipants` | `boolean` | `false` | Also publish the names of remote call participants and who is speaking (`CallParticipantsChanged`). Names are visible to every process on your session bus. Experimental: it reads Teams call markup, which can change without notice |
 
 For separately launched profiles, set a different `busName` in each profile's `config.json`, such as `com.github.IsmaelMartinez.teams_for_linux.Work` and `com.github.IsmaelMartinez.teams_for_linux.Personal`. The object path and interface remain the same. See the [D-Bus control guide](development/dbus-control.md) for examples, name requirements, and sandbox limitations.
+
+### MCP Server
+
+An optional [Model Context Protocol](mcp-server.md) server for AI assistants and other MCP clients, at `http://127.0.0.1:<port>/mcp`. Changes require an application restart.
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `mcp.enabled` | `boolean` | `false` | Start the MCP server. Any program on this computer can then call its tools |
+| `mcp.port` | `number` | `28615` | TCP port on `127.0.0.1`. Give each separately launched profile its own port |
+
+The calendar, people, mail and chat tools also need `graphApi.enabled`. See the [MCP server guide](mcp-server.md) for the tool list and client setup.
 
 ### MQTT Integration
 

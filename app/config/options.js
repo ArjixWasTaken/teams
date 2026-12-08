@@ -1171,6 +1171,25 @@ module.exports = {
         },
         applyMode: "restart",
       },
+      mcp: {
+        default: {
+          enabled: false,
+          port: 28615,
+        },
+        describe: "Model Context Protocol (MCP) server, so AI assistants and other MCP clients can control Teams and, with graphApi.enabled, read and change your calendar, search people, read mail and send chat messages. It uses Streamable HTTP at http://127.0.0.1:<port>/mcp and accepts connections from this computer only.",
+        type: "object",
+        fields: {
+          enabled: {
+            type: "boolean",
+            describe: "Start the MCP server. Any program on this computer can then call its tools.",
+          },
+          port: {
+            type: "number",
+            describe: "TCP port the MCP server listens on, on 127.0.0.1. Give each separately launched profile its own port.",
+          },
+        },
+        applyMode: "restart",
+      },
       auth: {
         default: {
           intune: {

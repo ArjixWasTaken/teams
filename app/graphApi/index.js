@@ -304,9 +304,9 @@ class GraphApiClient {
 
   /** Update a calendar event by ID */
   async updateCalendarEvent(eventId, updates) {
-    logger.debug('[GRAPH_API] Updating calendar event', { eventId });
+    logger.debug('[GRAPH_API] Updating calendar event');
 
-    return await this.makeRequest(`/me/calendar/events/${eventId}`, {
+    return await this.makeRequest(`/me/calendar/events/${encodeURIComponent(eventId)}`, {
       method: 'PATCH',
       body: updates
     });
@@ -314,9 +314,9 @@ class GraphApiClient {
 
   /** Delete a calendar event by ID */
   async deleteCalendarEvent(eventId) {
-    logger.debug('[GRAPH_API] Deleting calendar event', { eventId });
+    logger.debug('[GRAPH_API] Deleting calendar event');
 
-    return await this.makeRequest(`/me/calendar/events/${eventId}`, {
+    return await this.makeRequest(`/me/calendar/events/${encodeURIComponent(eventId)}`, {
       method: 'DELETE'
     });
   }

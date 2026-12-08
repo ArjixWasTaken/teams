@@ -1,7 +1,7 @@
 {
   "$generatedBy": "scripts/generateConfigDocs.js",
   "source": "app/config/options.js",
-  "optionCount": 85,
+  "optionCount": 86,
   "options": [
     {
       "name": "dbusControl",
@@ -1344,6 +1344,30 @@
           "type": "boolean",
           "default": false,
           "description": "Enable the Microsoft Graph API integration used by Quick Chat and by the MQTT get-calendar command (calendar events are published to the broker once mqtt.calendarExport.enabled is on)."
+        }
+      ]
+    },
+    {
+      "name": "mcp",
+      "type": "object",
+      "default": {
+        "enabled": false,
+        "port": 28615
+      },
+      "description": "Model Context Protocol (MCP) server, so AI assistants and other MCP clients can control Teams and, with graphApi.enabled, read and change your calendar, search people, read mail and send chat messages. It uses Streamable HTTP at http://127.0.0.1:<port>/mcp and accepts connections from this computer only.",
+      "applyMode": "restart",
+      "fields": [
+        {
+          "path": "enabled",
+          "type": "boolean",
+          "default": false,
+          "description": "Start the MCP server. Any program on this computer can then call its tools."
+        },
+        {
+          "path": "port",
+          "type": "number",
+          "default": 28615,
+          "description": "TCP port the MCP server listens on, on 127.0.0.1. Give each separately launched profile its own port."
         }
       ]
     },

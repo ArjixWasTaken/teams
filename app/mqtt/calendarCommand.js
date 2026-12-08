@@ -27,6 +27,22 @@ function toTime(value, shape) {
 }
 
 /**
+ * Checks a get-calendar date range against the contract. Shared by every
+ * transport that offers the command.
+ *
+ * @returns {string|null} Why the range is refused, as fixed text that never
+ *   repeats the input, or null when it is accepted.
+ */
+function validateCalendarRange(startDate, endDate) {
+	const start = toTime(startDate, DATE_SHAPE.startDate);
+	const end = toTime(endDate, DATE_SHAPE.endDate);
+	if (Number.isNaN(start) || Number.isNaN(end)) return 'startDate and endDate must be ISO 8601 dates or date-times';
+	if (start >= end) return 'startDate must be before endDate';
+	if (end - start > MAX_RANGE_MS) return `the range is longer than ${MAX_RANGE_DAYS} days`;
+	return null;
+}
+
+/**
  * Handles the get-calendar command: asks Microsoft Graph for the events
  * between two dates and publishes them, not retained, to the calendar topic.
  *
@@ -49,18 +65,9 @@ function createCalendarCommandHandler({ getGraphApiClient, mqttClient, config })
 			return;
 		}
 
-		const start = toTime(startDate, DATE_SHAPE.startDate);
-		const end = toTime(endDate, DATE_SHAPE.endDate);
-		if (Number.isNaN(start) || Number.isNaN(end)) {
-			console.warn('[MQTT] get-calendar refused: startDate and endDate must be ISO 8601 dates or date-times');
-			return;
-		}
-		if (start >= end) {
-			console.warn('[MQTT] get-calendar refused: startDate must be before endDate');
-			return;
-		}
-		if (end - start > MAX_RANGE_MS) {
-			console.warn(`[MQTT] get-calendar refused: the range is longer than ${MAX_RANGE_DAYS} days`);
+		const invalid = validateCalendarRange(startDate, endDate);
+		if (invalid) {
+			console.warn(`[MQTT] get-calendar refused: ${invalid}`);
 			return;
 		}
 
@@ -86,4 +93,4 @@ function createCalendarCommandHandler({ getGraphApiClient, mqttClient, config })
 	};
 }
 
-module.exports = { createCalendarCommandHandler };
+module.exports = { createCalendarCommandHandler, validateCalendarRange };

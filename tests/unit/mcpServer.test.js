@@ -47,7 +47,7 @@ function fakeControl() {
 
 describe('mcp option', () => {
 	it('is off by default, on port 28615, and needs a restart', () => {
-		assert.deepEqual(options.mcp.default, { enabled: false, port: 28615 });
+		assert.deepEqual(options.mcp.default, { enabled: false, port: 28615, toolsFile: '' });
 		assert.equal(McpServer.DEFAULT_PORT, options.mcp.default.port);
 		assert.equal(options.mcp.applyMode, 'restart');
 	});
@@ -208,5 +208,58 @@ describe('MCP server startup', () => {
 		assert.equal(await server.start(), false);
 		assert.match(warnings[0], /already in use/);
 		await new Promise((resolve) => blocker.close(resolve));
+	});
+});
+
+describe('MCP server with a tools file', () => {
+	const fs = require('node:fs');
+	const os = require('node:os');
+	const path = require('node:path');
+
+	it('lists file-defined tools, reloads on change, and reports them in mcp_tools_status', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-server-'));
+		const file = path.join(dir, 'mcp-tools.json');
+		const writeTools = (tools, offset) => {
+			fs.writeFileSync(file, JSON.stringify({ tools }));
+			const stamp = new Date(Date.now() + offset);
+			fs.utimesSync(file, stamp, stamp);
+		};
+		writeTools([{ name: 'get_planner_tasks', description: 'Planner', request: { path: '/me/planner/tasks' } }], 1000);
+
+		const requests = [];
+		const graph = { makeRequest: async (...args) => { requests.push(args); return { success: true, data: { value: ['task'] } }; } };
+		const port = await new Promise((resolve) => {
+			const probe = http.createServer().listen(0, '127.0.0.1', () => {
+				const { port: free } = probe.address();
+				probe.close(() => resolve(free));
+			});
+		});
+		const server = new McpServer({
+			getControl: () => null, getGraphApiClient: () => graph, getCaptureWebContents: () => null, userDataPath: dir,
+			config: { mcp: { port }, graphApi: { enabled: true } }, logger: quietLogger,
+		});
+		await server.start();
+		try {
+			const names = async () => (await request(port, { body: rpc(1, 'tools/list') })).body.result.tools.map((tool) => tool.name);
+			assert.ok((await names()).includes('get_planner_tasks'));
+			assert.ok((await names()).includes('graph_get'));
+			assert.ok((await names()).includes('network_capture_start'));
+
+			const called = await request(port, { body: rpc(2, 'tools/call', { name: 'get_planner_tasks', arguments: {} }) });
+			assert.deepEqual(called.body.result.structuredContent, { value: ['task'] });
+			assert.equal(requests[0][0], '/me/planner/tasks');
+
+			writeTools([{ name: 'renamed', description: 'x', request: { path: '/me' } }, { name: 'broken', description: 'x', request: { path: '/u/{id}' } }], 5000);
+			const after = await names();
+			assert.ok(after.includes('renamed') && !after.includes('get_planner_tasks'));
+
+			const status = await request(port, { body: rpc(3, 'tools/call', { name: 'mcp_tools_status', arguments: {} }) });
+			const report = status.body.result.structuredContent;
+			assert.equal(report.file, file);
+			assert.deepEqual(report.loaded, ['renamed']);
+			assert.equal(report.errors[0].name, 'broken');
+		} finally {
+			server.stop();
+		}
 	});
 });

@@ -88,6 +88,66 @@ Listed only when `graphApi.enabled` is on, and they work once Teams has signed i
 
 Each tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) that clients can use to decide what to confirm with you.
 
+### Exploring and network capture
+
+| Tool | What it does |
+|------|--------------|
+| `graph_get` | `GET` any Graph path, such as `/me/planner/tasks`, or an absolute URL on another Microsoft API with `resource`. A 401 or 403 means the Teams session's token lacks that permission. Needs `graphApi.enabled` |
+| `network_capture_start` | Record the HTTP requests the Teams page makes, including the apps it embeds such as Planner, for up to `minutes` (15 by default). `hosts` limits which hosts are recorded, and `includeBodies` also keeps text response bodies |
+| `network_capture_list`, `network_capture_get` | List what was recorded, and read one request in full |
+| `network_capture_stop` | Stop recording; what was recorded stays readable until the next start |
+| `mcp_tools_status` | Show the tools file, which custom tools loaded, and why any were skipped |
+
+Capture uses the browser's DevTools protocol, so it cannot run while DevTools is open on the Teams page. It keeps recordings in memory only and never stores `Authorization` or cookie headers, token-like query parameters, or the bodies of sign-in requests.
+
+## Custom tools
+
+With `graphApi.enabled`, you can add tools without rebuilding the app by describing Microsoft API requests in a JSON file, `mcp-tools.json` in the app's config folder (`~/.config/teams-for-linux/mcp-tools.json`), or the path in `mcp.toolsFile`. The server reads the file again whenever it changes; reconnect your MCP client to see added tools.
+
+```json
+{
+  "tools": [
+    {
+      "name": "get_planner_tasks",
+      "description": "Planner tasks assigned to me",
+      "inputSchema": { "type": "object", "properties": { "top": { "type": "integer" } } },
+      "request": { "method": "GET", "path": "/me/planner/tasks", "query": { "$top": "{top}" } },
+      "paginate": true
+    },
+    {
+      "name": "complete_planner_task",
+      "description": "Mark a Planner task as complete",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "etag": { "type": "string" } },
+        "required": ["id", "etag"]
+      },
+      "request": {
+        "method": "PATCH",
+        "path": "/planner/tasks/{id}",
+        "headers": { "If-Match": "{etag}" },
+        "body": { "percentComplete": 100 }
+      }
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `name`, `description` | The tool's name (letters, digits, `_` and `-`) and what it does. A name a built-in tool already has is skipped |
+| `inputSchema` | JSON Schema of the arguments; every `{placeholder}` must be one of its properties |
+| `resource` | The API the token is for, `https://graph.microsoft.com` when left out. Requests may only go to this host |
+| `request.method` | `GET` (the default), `POST`, `PATCH`, `PUT` or `DELETE` |
+| `request.path` | Relative to `https://graph.microsoft.com/v1.0` (or the resource's origin), or an absolute URL on the resource's host. `{arg}` is URL-encoded |
+| `request.query` | Query parameters. A value that is exactly `"{arg}"` is left out when the argument is not given |
+| `request.headers` | Extra headers; `Authorization`, `Cookie` and `Host` may not be set |
+| `request.body` | JSON body. A string that is exactly `"{arg}"` becomes the argument's value, of its own type; `{arg}` inside a longer string is substituted as text |
+| `paginate` | For `GET`: follow `@odata.nextLink` and merge every page into `value` |
+| `annotations` | MCP annotations; `readOnlyHint` defaults to true for `GET` and false otherwise |
+
+Write `{{` and `}}` for literal braces. Entries with mistakes are skipped and the rest still load; `mcp_tools_status` lists what was skipped and why.
+
 ## Access
 
 The server binds to `127.0.0.1` only, so other machines cannot reach it. There is no authentication: any program running on your computer can call every tool, in the same way any program on your session bus can use the [D-Bus interface](development/dbus-control.md). Requests whose `Host` or `Origin` header is not the server itself are refused, so a web page in your browser cannot reach it.

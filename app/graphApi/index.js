@@ -12,13 +12,46 @@ function endpointPath(url) {
   return withoutQuery.replace(/^https?:\/\/[^/]*/, '');
 }
 
+const GRAPH_RESOURCE = 'https://graph.microsoft.com';
+const GRAPH_BASE_URL = `${GRAPH_RESOURCE}/v1.0`;
+
+// Where a relative endpoint goes for a token resource: Graph keeps its
+// versioned base; any other resource is addressed from its own origin.
+function baseUrlFor(resource) {
+  return resource === GRAPH_RESOURCE ? GRAPH_BASE_URL : new URL(resource).origin;
+}
+
+/**
+ * The absolute URL of a request, or null when it would leave the resource's
+ * host: a token is only ever sent to the API it was issued for.
+ */
+function resolveRequestUrl(endpoint, resource) {
+  let resourceUrl;
+  try {
+    resourceUrl = new URL(resource);
+  } catch {
+    return null;
+  }
+  if (resourceUrl.protocol !== 'https:') return null;
+  let url;
+  try {
+    url = /^https?:\/\//i.test(endpoint)
+      ? new URL(endpoint)
+      : new URL(`${baseUrlFor(resource)}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.host !== resourceUrl.host) return null;
+  return url.href;
+}
+
 class GraphApiClient {
   constructor(config = {}) {
     this.config = config;
     this.enabled = config.graphApi?.enabled ?? false;
-    this.baseUrl = 'https://graph.microsoft.com/v1.0';
-    this.currentToken = null;
-    this.tokenExpiry = null;
+    this.baseUrl = GRAPH_BASE_URL;
+    // resource -> { token, expiry }
+    this.tokens = new Map();
     this.cachedSenderInfo = null;
 
     logger.info('[GRAPH_API] GraphApiClient initialized', {
@@ -36,37 +69,31 @@ class GraphApiClient {
     return this.enabled;
   }
 
-  async acquireToken(forceRefresh = false) {
+  async acquireToken(forceRefresh = false, resource = GRAPH_RESOURCE) {
     try {
       if (!this.mainWindow?.webContents) {
         logger.warn('[GRAPH_API] Main window not initialized');
         return { success: false, error: 'Main window not initialized' };
       }
 
-      if (!forceRefresh && this.currentToken && this.tokenExpiry) {
-        const now = Date.now();
-        const expiryTime = new Date(this.tokenExpiry).getTime();
-        const timeUntilExpiry = expiryTime - now;
+      const cached = this.tokens.get(resource);
+      if (!forceRefresh && cached?.token && cached.expiry) {
+        const timeUntilExpiry = new Date(cached.expiry).getTime() - Date.now();
 
         // Require 5-minute buffer before expiry to avoid race conditions
         if (timeUntilExpiry > 5 * 60 * 1000) {
           logger.debug('[GRAPH_API] Using cached token', {
             timeUntilExpiry: Math.floor(timeUntilExpiry / 1000) + 's'
           });
-          return {
-            success: true,
-            token: this.currentToken,
-            fromCache: true,
-            expiry: this.tokenExpiry
-          };
+          return { success: true, token: cached.token, fromCache: true, expiry: cached.expiry };
         }
       }
 
       const result = await this.mainWindow.webContents.executeJavaScript(`
         (async () => {
           if (window.teamsForLinuxReactHandler && typeof window.teamsForLinuxReactHandler.acquireToken === 'function') {
-            return await window.teamsForLinuxReactHandler.acquireToken('https://graph.microsoft.com', {
-              forceRenew: ${forceRefresh}
+            return await window.teamsForLinuxReactHandler.acquireToken(${JSON.stringify(resource)}, {
+              forceRenew: ${forceRefresh === true}
             });
           } else {
             return { success: false, error: 'ReactHandler not available' };
@@ -75,8 +102,7 @@ class GraphApiClient {
       `);
 
       if (result?.success && result?.token) {
-        this.currentToken = result.token;
-        this.tokenExpiry = result.expiry;
+        this.tokens.set(resource, { token: result.token, expiry: result.expiry });
 
         logger.debug('[GRAPH_API] Token acquired successfully', {
           fromCache: result.fromCache,
@@ -98,6 +124,12 @@ class GraphApiClient {
     }
   }
 
+  /**
+   * Send a request with a token for `options.resource` (Graph by default).
+   * A relative endpoint is resolved against that resource; an absolute one
+   * must be on the resource's host, or the request is refused before any
+   * token is fetched.
+   */
   async makeRequest(endpoint, options = {}) {
     try {
       if (!this.enabled) {
@@ -105,12 +137,18 @@ class GraphApiClient {
         return { success: false, error: 'Graph API is disabled' };
       }
 
-      const tokenResult = await this.acquireToken();
+      const resource = options.resource ?? GRAPH_RESOURCE;
+      const url = resolveRequestUrl(endpoint, resource);
+      if (!url) {
+        logger.warn('[GRAPH_API] Refusing a request outside the token resource\'s host');
+        return { success: false, error: 'The request URL must be https and on the same host as the token resource' };
+      }
+
+      const tokenResult = await this.acquireToken(false, resource);
       if (!tokenResult.success || !tokenResult.token) {
         return { success: false, error: 'Failed to acquire token' };
       }
 
-      const url = endpoint.startsWith('http') ? endpoint : `${this.baseUrl}${endpoint}`;
       const method = options.method || 'GET';
 
       const path = endpointPath(url);
@@ -128,7 +166,7 @@ class GraphApiClient {
             'Content-Type': 'application/json',
             ...options.headers
           },
-          ...(options.body && { body: JSON.stringify(options.body) }),
+          ...(options.body !== undefined && options.body !== null && { body: JSON.stringify(options.body) }),
           signal: controller.signal
         });
       } catch (error) {
@@ -148,8 +186,8 @@ class GraphApiClient {
         try {
           data = JSON.parse(responseText);
         } catch {
-          // Intentionally catch - continue with null data for non-JSON responses (e.g., 204 No Content)
-          logger.warn('[GRAPH_API] Failed to parse response as JSON', { status: response.status });
+          // Not JSON (e.g. 204 No Content, or a text/HTML body): hand the text back as is.
+          data = responseText;
         }
       }
 
@@ -158,7 +196,7 @@ class GraphApiClient {
           status: response.status,
           endpoint: path
         });
-        return { success: true, data };
+        return { success: true, data, status: response.status };
       } else {
         const graphCode = data?.error?.code;
         logger.warn('[GRAPH_API] Request failed', {
@@ -167,7 +205,7 @@ class GraphApiClient {
         });
         return {
           success: false,
-          error: data?.error?.message || responseText || 'API request failed',
+          error: data?.error?.message || (typeof data === 'string' ? data : responseText) || 'API request failed',
           status: response.status,
           data
         };
@@ -251,9 +289,11 @@ class GraphApiClient {
    * Graph returns only a default page (10 events for calendarView) per request.
    * Keeps the single-request `{ success, data }` shape with `data.value` holding all items.
    */
-  async _collectAllPages(endpoint) {
+  async _collectAllPages(endpoint, options = {}) {
     const MAX_PAGES = 50;
-    let result = await this.makeRequest(endpoint);
+    const resource = options.resource ?? GRAPH_RESOURCE;
+    const requestOptions = { ...options, method: 'GET' };
+    let result = await this.makeRequest(endpoint, requestOptions);
     if (!result.success) {
       return result;
     }
@@ -265,7 +305,7 @@ class GraphApiClient {
     let remainingLink;
 
     while (nextLink) {
-      if (!nextLink.startsWith(`${this.baseUrl}/`)) {
+      if (!nextLink.startsWith(`${baseUrlFor(resource)}/`)) {
         // Never send the bearer token to a host other than Graph
         logger.warn('[GRAPH_API] Refusing to follow nextLink outside Graph API');
         return { success: false, error: 'Unexpected nextLink host in paged response' };
@@ -277,7 +317,7 @@ class GraphApiClient {
         break;
       }
 
-      result = await this.makeRequest(nextLink);
+      result = await this.makeRequest(nextLink, requestOptions);
       if (!result.success) {
         return result;
       }
@@ -514,3 +554,5 @@ class GraphApiClient {
 }
 
 module.exports = GraphApiClient;
+module.exports.GRAPH_RESOURCE = GRAPH_RESOURCE;
+module.exports.resolveRequestUrl = resolveRequestUrl;

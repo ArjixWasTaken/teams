@@ -733,7 +733,9 @@ async function initializeMcpServer() {
   mcpServer = new McpServer({
     getControl: () => teamsControlService,
     getGraphApiClient: () => graphApiClient,
+    getCaptureWebContents: getControlWebContents,
     config,
+    userDataPath: app.getPath("userData"),
     version: app.getVersion(),
   });
   if (!(await mcpServer.start())) mcpServer = null;

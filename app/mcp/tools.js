@@ -2,6 +2,9 @@
 
 const { shared } = require('../control/contract');
 const { validateCalendarRange } = require('../mqtt/calendarCommand');
+const { NetworkCapture } = require('./networkCapture');
+
+const NetworkCaptureDefaults = NetworkCapture.DEFAULT_HOSTS;
 
 // The Teams call and presence commands come from the automation contract, so
 // a command added there appears here too. get-calendar is served from Graph
@@ -60,9 +63,12 @@ function fail(message) {
 	return { content: [{ type: 'text', text: message }], isError: true };
 }
 
+// MCP structured content must be an object: wrap anything else.
+const asObject = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : { result: value ?? null });
+
 // Graph results are { success, data } or { success: false, error, status }.
 function fromGraph(result) {
-	if (result?.success) return ok(result.data ?? {});
+	if (result?.success) return ok(asObject(result.data));
 	const status = result?.status ? ` (HTTP ${result.status})` : '';
 	return fail(`Microsoft Graph request failed${status}: ${result?.error ?? 'unknown error'}`);
 }
@@ -98,6 +104,26 @@ function graphTools(getGraph) {
 	const calendar = shared.commands.getCalendar;
 
 	return [
+		{
+			definition: {
+				name: 'graph_get',
+				description: 'Send a GET request to Microsoft Graph, or to another Microsoft API the Teams session can get a token for, and return the response. Use it to explore endpoints, for example /me/planner/tasks, before defining a tool for one in the tools file. A 401 or 403 means the Teams token lacks the permission.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						path: { type: 'string', minLength: 1, description: 'A path relative to https://graph.microsoft.com/v1.0 (for example /me/planner/tasks?$top=5), or an absolute https URL on the resource\'s host (for example https://graph.microsoft.com/beta/me).' },
+						resource: { type: 'string', pattern: '^https://', description: 'The API the token is for; https://graph.microsoft.com when left out. A relative path for another resource is resolved against its origin.' },
+						paginate: { type: 'boolean', description: 'Follow @odata.nextLink and merge every page into `value` (at most 50 pages).' },
+					},
+					required: ['path'], additionalProperties: false,
+				},
+				annotations: { readOnlyHint: true, openWorldHint: true },
+			},
+			run: withGraph(async (graph, { path, resource, paginate }) => {
+				const options = { method: 'GET', ...(resource && { resource }) };
+				return fromGraph(paginate ? await graph._collectAllPages(path, options) : await graph.makeRequest(path, options));
+			}),
+		},
 		{
 			definition: {
 				name: 'get_calendar',
@@ -218,6 +244,93 @@ function graphTools(getGraph) {
 	];
 }
 
+function captureTools(capture) {
+	const noArgs = { type: 'object', properties: {}, required: [], additionalProperties: false };
+	return [
+		{
+			definition: {
+				name: 'network_capture_start',
+				description: 'Start recording the HTTP requests the Teams page makes, including the apps it embeds (such as Planner) and its workers. Clears earlier recordings. Credential headers and sign-in traffic bodies are never recorded. Ask the user to do the thing in Teams you want to observe, then call network_capture_list.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						hosts: { type: 'array', items: { type: 'string' }, description: `Hosts to record: exact names, *.domain patterns, or "*" for all. Default: ${NetworkCaptureDefaults.join(', ')}.` },
+						includeBodies: { type: 'boolean', description: 'Also record text response bodies (up to 64 KiB each). Off by default.' },
+						minutes: { type: 'integer', minimum: 1, maximum: 120, description: 'Stop on its own after this many minutes; 15 when left out.' },
+					},
+					required: [], additionalProperties: false,
+				},
+				annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+			},
+			async run(args) {
+				const result = await capture.start(args);
+				return result.ok ? ok(capture.status(), 'Capturing. Do the thing in Teams now, then call network_capture_list.') : fail(result.error);
+			},
+		},
+		{
+			definition: {
+				name: 'network_capture_stop',
+				description: 'Stop recording. What was recorded stays available to network_capture_list and network_capture_get until the next start.',
+				inputSchema: noArgs,
+				annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			},
+			async run() {
+				capture.stop();
+				return ok(capture.status());
+			},
+		},
+		{
+			definition: {
+				name: 'network_capture_list',
+				description: 'List recorded requests, oldest first: id, method, host, path with query, status, size, and which embedded target made it.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						filter: { type: 'string', description: 'Only requests whose URL contains this text (case-insensitive).' },
+						method: { type: 'string', description: 'Only this HTTP method, for example POST.' },
+						limit: { type: 'integer', minimum: 1, maximum: 1000, description: 'At most this many of the most recent matches; 100 when left out.' },
+					},
+					required: [], additionalProperties: false,
+				},
+				annotations: { readOnlyHint: true, openWorldHint: false },
+			},
+			async run(args) {
+				return ok(capture.list(args));
+			},
+		},
+		{
+			definition: {
+				name: 'network_capture_get',
+				description: 'Get one recorded request in full: URL, headers (credentials redacted), request body, response status, headers and, if bodies were recorded, the response body.',
+				inputSchema: {
+					type: 'object',
+					properties: { id: { type: 'integer', minimum: 1, description: 'The id network_capture_list returned.' } },
+					required: ['id'], additionalProperties: false,
+				},
+				annotations: { readOnlyHint: true, openWorldHint: false },
+			},
+			async run({ id }) {
+				const entry = capture.get(id);
+				return entry ? ok(entry) : fail('No recorded request has that id.');
+			},
+		},
+	];
+}
+
+function statusTool(getCustomToolsReport) {
+	return {
+		definition: {
+			name: 'mcp_tools_status',
+			description: 'Show the tools file (where custom tools are defined as API request templates), which custom tools loaded, and why any entry was skipped. Call it after editing the file. Clients see added tools after reconnecting to this server.',
+			inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+			annotations: { readOnlyHint: true, openWorldHint: false },
+		},
+		async run() {
+			return ok(getCustomToolsReport());
+		},
+	};
+}
+
 /**
  * The tools the MCP server offers. Graph tools are listed only when the
  * Graph API integration is enabled in the configuration.
@@ -226,12 +339,16 @@ function graphTools(getGraph) {
  * @param {() => object|null} deps.getControl - The TeamsControlService
  * @param {() => object|null} deps.getGraphApiClient - The GraphApiClient, created after the server starts
  * @param {object} deps.config - The app configuration
+ * @param {object} [deps.capture] - The NetworkCapture behind the network_capture_* tools
+ * @param {() => object} [deps.getCustomToolsReport] - Describes the tools file for mcp_tools_status
  * @returns {Map<string, { definition: object, run: (args: object) => Promise<object> }>}
  */
-function createTools({ getControl, getGraphApiClient, config }) {
+function createTools({ getControl, getGraphApiClient, config, capture = null, getCustomToolsReport = null }) {
 	const tools = controlTools(getControl);
 	if (config.graphApi?.enabled === true) tools.push(...graphTools(getGraphApiClient));
+	if (capture) tools.push(...captureTools(capture));
+	if (getCustomToolsReport) tools.push(statusTool(getCustomToolsReport));
 	return new Map(tools.map((tool) => [tool.definition.name, tool]));
 }
 
-module.exports = { createTools, toSnakeCase };
+module.exports = { createTools, toSnakeCase, fromGraph, fail };

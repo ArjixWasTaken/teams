@@ -5,7 +5,10 @@ const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { AjvJsonSchemaValidator } = require('@modelcontextprotocol/sdk/validation/ajv');
 const { ListToolsRequestSchema, CallToolRequestSchema, McpError, ErrorCode } = require('@modelcontextprotocol/sdk/types.js');
-const { createTools } = require('./tools');
+const path = require('node:path');
+const { createTools, fromGraph, fail } = require('./tools');
+const { CustomToolsFile, buildCustomTools } = require('./customTools');
+const { NetworkCapture } = require('./networkCapture');
 
 const DEFAULT_PORT = 28615;
 const HOST = '127.0.0.1';
@@ -31,16 +34,32 @@ const INSTRUCTIONS = 'Controls the Microsoft Teams desktop app (Teams for Linux)
  */
 class McpServer {
 	#httpServer = null;
-	#tools;
-	#validators;
+	#builtins;
+	#customFile;
+	#getGraphApiClient;
+	#customState = null;
+	#merged = null;
+	#customErrors = [];
+	#capture;
+	#ajv = new AjvJsonSchemaValidator();
+	#validators = new Map();
 	#port;
 	#version;
 	#logger;
 
-	constructor({ getControl, getGraphApiClient, config = {}, version = '0.0.0', logger = console } = {}) {
-		this.#tools = createTools({ getControl, getGraphApiClient, config });
-		const ajv = new AjvJsonSchemaValidator();
-		this.#validators = new Map([...this.#tools].map(([name, { definition }]) => [name, ajv.getValidator(definition.inputSchema)]));
+	constructor({
+		getControl, getGraphApiClient, getCaptureWebContents = null, config = {}, userDataPath = '.',
+		version = '0.0.0', logger = console,
+	} = {}) {
+		this.#getGraphApiClient = getGraphApiClient;
+		this.#capture = getCaptureWebContents ? new NetworkCapture({ getWebContents: getCaptureWebContents, logger }) : null;
+		this.#customFile = config.graphApi?.enabled === true
+			? new CustomToolsFile(config.mcp?.toolsFile || path.join(userDataPath, 'mcp-tools.json'))
+			: null;
+		this.#builtins = createTools({
+			getControl, getGraphApiClient, config, capture: this.#capture,
+			getCustomToolsReport: this.#customFile ? () => this.#customToolsReport() : null,
+		});
 		this.#port = config.mcp?.port ?? DEFAULT_PORT;
 		this.#version = version;
 		this.#logger = logger;
@@ -80,6 +99,7 @@ class McpServer {
 	}
 
 	stop() {
+		this.#capture?.stop();
 		const httpServer = this.#httpServer;
 		this.#httpServer = null;
 		if (!httpServer) return;
@@ -114,24 +134,60 @@ class McpServer {
 		await transport.handleRequest(request, response);
 	}
 
+	// Built-in tools plus the tools file, rebuilt only when the file changed.
+	#currentTools() {
+		if (!this.#customFile) return this.#builtins;
+		const state = this.#customFile.read();
+		if (state !== this.#customState || !this.#merged) {
+			const { tools, errors } = buildCustomTools(state, {
+				builtinNames: new Set(this.#builtins.keys()), getGraphApiClient: this.#getGraphApiClient, fromGraph, fail,
+			});
+			this.#customState = state;
+			this.#customErrors = errors;
+			this.#merged = new Map([...this.#builtins, ...tools]);
+			if (errors.length) this.#logger.warn('[MCP] Some entries in the tools file were skipped', { count: errors.length });
+		}
+		return this.#merged;
+	}
+
+	#customToolsReport() {
+		const tools = this.#currentTools();
+		return {
+			file: this.#customFile.path,
+			exists: !this.#customState?.missing,
+			loaded: [...tools.values()].filter((tool) => tool.custom).map(({ definition }) => definition.name),
+			errors: this.#customErrors,
+		};
+	}
+
+	#validatorFor(definition) {
+		const key = `${definition.name}\n${JSON.stringify(definition.inputSchema)}`;
+		let validate = this.#validators.get(key);
+		if (!validate) {
+			validate = this.#ajv.getValidator(definition.inputSchema);
+			this.#validators.set(key, validate);
+		}
+		return validate;
+	}
+
 	#createServer() {
 		const server = new Server(
 			{ name: 'teams-for-linux', title: 'Teams for Linux', version: this.#version },
 			{ capabilities: { tools: { listChanged: false } }, instructions: INSTRUCTIONS },
 		);
 		server.setRequestHandler(ListToolsRequestSchema, () => ({
-			tools: [...this.#tools.values()].map(({ definition }) => definition),
+			tools: [...this.#currentTools().values()].map(({ definition }) => definition),
 		}));
 		server.setRequestHandler(CallToolRequestSchema, ({ params }) => this.#callTool(params.name, params.arguments ?? {}));
 		return server;
 	}
 
 	async #callTool(name, args) {
-		const tool = this.#tools.get(name);
+		const tool = this.#currentTools().get(name);
 		if (!tool) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool');
 
 		// Invalid arguments are a tool result, not a protocol error, so the model can correct them.
-		const { valid, errorMessage } = this.#validators.get(name)(args);
+		const { valid, errorMessage } = this.#validatorFor(tool.definition)(args);
 		if (!valid) return { content: [{ type: 'text', text: `Invalid arguments: ${errorMessage}` }], isError: true };
 
 		this.#logger.debug('[MCP] Tool call', { tool: name });

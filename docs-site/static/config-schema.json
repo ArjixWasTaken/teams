@@ -1352,7 +1352,8 @@
       "type": "object",
       "default": {
         "enabled": false,
-        "port": 28615
+        "port": 28615,
+        "toolsFile": ""
       },
       "description": "Model Context Protocol (MCP) server, so AI assistants and other MCP clients can control Teams and, with graphApi.enabled, read and change your calendar, search people, read mail and send chat messages. It uses Streamable HTTP at http://127.0.0.1:<port>/mcp and accepts connections from this computer only.",
       "applyMode": "restart",
@@ -1368,6 +1369,12 @@
           "type": "number",
           "default": 28615,
           "description": "TCP port the MCP server listens on, on 127.0.0.1. Give each separately launched profile its own port."
+        },
+        {
+          "path": "toolsFile",
+          "type": "string",
+          "default": "",
+          "description": "JSON file of extra MCP tools, each a Microsoft API request template, read again whenever it changes. Empty uses mcp-tools.json in the app's config folder. Needs graphApi.enabled."
         }
       ]
     },

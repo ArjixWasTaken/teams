@@ -98,7 +98,7 @@ class MeetingStartDetector {
 
 		const detectionConfig = config.mqtt?.meetingStartDetection;
 		const dbusEnabled = process.platform === 'linux' && config.dbusControl?.enabled === true;
-		if ((!config.mqtt?.enabled && !dbusEnabled) || !detectionConfig?.enabled) {
+		if ((!config.mqtt?.enabled && !dbusEnabled && config.mcp?.enabled !== true) || !detectionConfig?.enabled) {
 			console.debug('[MeetingStartDetector] Disabled');
 			return;
 		}

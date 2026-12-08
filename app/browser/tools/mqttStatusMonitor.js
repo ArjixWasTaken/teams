@@ -45,13 +45,14 @@ class MQTTStatusMonitor {
 			{ keywords: ['available', 'online', 'green', 'presence-available', 'status-available'], code: 1 }
 		];
 
-		// D-Bus status observation is explicitly opt-in, independently of MQTT.
+		// D-Bus and MCP status observation are explicitly opt-in, independently of MQTT.
 		const dbusEnabled = process.platform === 'linux' && config.dbusControl?.enabled === true;
+		const mcpEnabled = config.mcp?.enabled === true;
 		// media.showStatusOnDockIcon asks for the presence overlay: the Dock on
 		// macOS, the tray icon on the platforms that have no Dock. Either way
 		// the monitor has to run, so there is no platform test here.
 		const statusOverlayWanted = config.media?.showStatusOnDockIcon === true;
-		if (!config.mqtt?.enabled && !dbusEnabled && !statusOverlayWanted) {
+		if (!config.mqtt?.enabled && !dbusEnabled && !mcpEnabled && !statusOverlayWanted) {
 			console.debug('Status monitoring disabled');
 			return;
 		}
@@ -121,7 +122,7 @@ class MQTTStatusMonitor {
 				console.debug(`Teams status changed: ${this.lastStatus} -> ${status}`);
 				this.lastStatus = status;
 
-				if (this.config.mqtt?.enabled || (process.platform === 'linux' && this.config.dbusControl?.enabled === true)) {
+				if (this.config.mqtt?.enabled || this.config.mcp?.enabled === true || (process.platform === 'linux' && this.config.dbusControl?.enabled === true)) {
 					this.#ipcRenderer.invoke('user-status-changed', {
 						data: { status: status }
 					});

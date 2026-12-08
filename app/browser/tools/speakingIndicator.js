@@ -79,7 +79,7 @@ class SpeakingIndicator {
 
 	init(config, ipcRenderer) {
 		const overlayEnabled = config.media?.microphone?.speakingIndicator === true;
-		const mqttEnabled = config.mqtt?.enabled === true || (process.platform === 'linux' && config.dbusControl?.enabled === true);
+		const mqttEnabled = config.mqtt?.enabled === true || config.mcp?.enabled === true || (process.platform === 'linux' && config.dbusControl?.enabled === true);
 
 		this.#stickersEnabled = config.customStickers?.enabled === true;
 
